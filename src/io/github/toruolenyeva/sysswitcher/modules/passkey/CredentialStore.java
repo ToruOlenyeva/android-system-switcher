@@ -1,15 +1,16 @@
-package io.github.toruolenyeva.credswitcher;
+package io.github.toruolenyeva.sysswitcher.modules.passkey;
 
 import android.content.ComponentName;
-import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.drawable.Drawable;
-import android.provider.Settings;
 import android.text.TextUtils;
+
+import io.github.toruolenyeva.sysswitcher.Strings;
+import io.github.toruolenyeva.sysswitcher.core.settings.SystemSettingsHelper;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -22,24 +23,26 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Handles service discovery and Settings.Secure read/write with Android 15+ mirror fallback.
+ * Handles CredentialProviderService / AutofillService discovery and Settings.Secure read/write
+ * with Android 15+ mirror fallback (preserving v1.0.0 SharedPreferences keys).
  */
 public final class CredentialStore {
 
     public static final String ACTION_CREDENTIAL_PROVIDER = "android.service.credentials.CredentialProviderService";
     public static final String ACTION_AUTOFILL_SERVICE = "android.service.autofill.AutofillService";
-    public static final String PERM_WRITE_SECURE = "android.permission.WRITE_SECURE_SETTINGS";
+    public static final String PERM_WRITE_SECURE = SystemSettingsHelper.PERM_WRITE_SECURE;
 
     public static final String KEY_AUTOFILL = "autofill_service";
     public static final String KEY_CRED_LIST = "credential_service";
     public static final String KEY_CRED_PRIMARY = "credential_service_primary";
 
-    public static final String PREFS_NAME = "cred_switcher_state";
+    public static final String PREFS_NAME = SystemSettingsHelper.PREFS_NAME;
     private static final String PREF_INIT = "initialized";
     private static final String PREF_PRIMARY = "mirrored_primary";
     private static final String PREF_CRED_LIST = "mirrored_creds";
 
     private final Context ctx;
+    private final SystemSettingsHelper sys;
 
     public static final class ServiceItem {
         public final ComponentName component;
@@ -100,10 +103,11 @@ public final class CredentialStore {
 
     public CredentialStore(Context ctx) {
         this.ctx = ctx.getApplicationContext();
+        this.sys = new SystemSettingsHelper(this.ctx);
     }
 
     public boolean hasWriteSecurePermission() {
-        return ctx.checkSelfPermission(PERM_WRITE_SECURE) == PackageManager.PERMISSION_GRANTED;
+        return sys.hasWriteSecurePermission();
     }
 
     public List<ServiceItem> queryServices(String action) {
@@ -142,12 +146,12 @@ public final class CredentialStore {
     }
 
     public StateSnapshot loadSnapshot(List<ServiceItem> credProviders) {
-        String rawPrimary = readSecure(KEY_CRED_PRIMARY);
-        String rawCredList = readSecure(KEY_CRED_LIST);
-        String rawAutofill = readSecure(KEY_AUTOFILL);
+        String rawPrimary = sys.readSecure(KEY_CRED_PRIMARY);
+        String rawCredList = sys.readSecure(KEY_CRED_LIST);
+        String rawAutofill = sys.readSecure(KEY_AUTOFILL);
 
         boolean readLimited = (rawPrimary == null && rawCredList == null);
-        ComponentName autofillCn = parseComponent(rawAutofill);
+        ComponentName autofillCn = SystemSettingsHelper.parseComponent(rawAutofill);
         ComponentName primaryCn = resolveEffectivePrimary(rawPrimary, autofillCn, credProviders);
         Set<ComponentName> enabledCreds = resolveEffectiveCredSet(rawCredList, primaryCn);
         List<String> ghostPointers = detectGhostPointers(rawPrimary, rawCredList, rawAutofill);
@@ -211,8 +215,8 @@ public final class CredentialStore {
             ComponentName autofillCn,
             Strings s) {
 
-        ComponentName primaryCn = resolveEffectivePrimary(readSecure(KEY_CRED_PRIMARY), autofillCn, credProviders);
-        Set<ComponentName> next = new LinkedHashSet<>(resolveEffectiveCredSet(readSecure(KEY_CRED_LIST), primaryCn));
+        ComponentName primaryCn = resolveEffectivePrimary(sys.readSecure(KEY_CRED_PRIMARY), autofillCn, credProviders);
+        Set<ComponentName> next = new LinkedHashSet<>(resolveEffectiveCredSet(sys.readSecure(KEY_CRED_LIST), primaryCn));
 
         if (enable) {
             next.add(item.component);
@@ -266,25 +270,25 @@ public final class CredentialStore {
     }
 
     public ActionResult cleanGhostPointers(Strings s) {
-        String rawPrimary = readSecure(KEY_CRED_PRIMARY);
-        String rawList = readSecure(KEY_CRED_LIST);
-        String rawAutofill = readSecure(KEY_AUTOFILL);
+        String rawPrimary = sys.readSecure(KEY_CRED_PRIMARY);
+        String rawList = sys.readSecure(KEY_CRED_LIST);
+        String rawAutofill = sys.readSecure(KEY_AUTOFILL);
 
-        ComponentName pCn = parseComponent(rawPrimary);
-        if (rawPrimary != null && !rawPrimary.trim().isEmpty() && !isServiceValid(pCn)) {
+        ComponentName pCn = SystemSettingsHelper.parseComponent(rawPrimary);
+        if (rawPrimary != null && !rawPrimary.trim().isEmpty() && !sys.isServiceValid(pCn)) {
             ActionResult r = writeSecure(KEY_CRED_PRIMARY, null, s);
             if (!r.success) return r;
         }
 
-        ComponentName aCn = parseComponent(rawAutofill);
-        if (rawAutofill != null && !rawAutofill.trim().isEmpty() && !isServiceValid(aCn)) {
+        ComponentName aCn = SystemSettingsHelper.parseComponent(rawAutofill);
+        if (rawAutofill != null && !rawAutofill.trim().isEmpty() && !sys.isServiceValid(aCn)) {
             ActionResult r = writeSecure(KEY_AUTOFILL, null, s);
             if (!r.success) return r;
         }
 
         Set<ComponentName> validList = new LinkedHashSet<>();
-        for (ComponentName cn : parseComponentSet(rawList)) {
-            if (isServiceValid(cn)) {
+        for (ComponentName cn : SystemSettingsHelper.parseComponentSet(rawList)) {
+            if (sys.isServiceValid(cn)) {
                 validList.add(cn);
             }
         }
@@ -299,13 +303,13 @@ public final class CredentialStore {
             ComponentName autofillCn,
             List<ServiceItem> credProviders) {
         if (rawPrimary != null) {
-            ComponentName live = parseComponent(rawPrimary);
-            return isServiceValid(live) ? live : null;
+            ComponentName live = SystemSettingsHelper.parseComponent(rawPrimary);
+            return sys.isServiceValid(live) ? live : null;
         }
         SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         if (prefs.getBoolean(PREF_INIT, false)) {
-            ComponentName saved = parseComponent(prefs.getString(PREF_PRIMARY, null));
-            return isServiceValid(saved) ? saved : null;
+            ComponentName saved = SystemSettingsHelper.parseComponent(prefs.getString(PREF_PRIMARY, null));
+            return sys.isServiceValid(saved) ? saved : null;
         }
         if (autofillCn != null) {
             for (ServiceItem item : credProviders) {
@@ -320,16 +324,16 @@ public final class CredentialStore {
     private Set<ComponentName> resolveEffectiveCredSet(String rawCredList, ComponentName effectivePrimary) {
         if (rawCredList != null) {
             Set<ComponentName> liveSet = new LinkedHashSet<>();
-            for (ComponentName cn : parseComponentSet(rawCredList)) {
-                if (isServiceValid(cn)) liveSet.add(cn);
+            for (ComponentName cn : SystemSettingsHelper.parseComponentSet(rawCredList)) {
+                if (sys.isServiceValid(cn)) liveSet.add(cn);
             }
             return liveSet;
         }
         SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         if (prefs.getBoolean(PREF_INIT, false)) {
             Set<ComponentName> savedSet = new LinkedHashSet<>();
-            for (ComponentName cn : parseComponentSet(prefs.getString(PREF_CRED_LIST, null))) {
-                if (isServiceValid(cn)) savedSet.add(cn);
+            for (ComponentName cn : SystemSettingsHelper.parseComponentSet(prefs.getString(PREF_CRED_LIST, null))) {
+                if (sys.isServiceValid(cn)) savedSet.add(cn);
             }
             return savedSet;
         }
@@ -368,72 +372,24 @@ public final class CredentialStore {
         String trimmed = raw.trim();
         if (trimmed.isEmpty()) return;
         ComponentName cn = ComponentName.unflattenFromString(trimmed);
-        if (!isServiceValid(cn)) {
+        if (!sys.isServiceValid(cn)) {
             out.add(trimmed);
         }
     }
 
-    private boolean isServiceValid(ComponentName cn) {
-        if (cn == null) return false;
-        try {
-            ctx.getPackageManager().getServiceInfo(cn, 0);
-            return true;
-        } catch (PackageManager.NameNotFoundException e) {
-            return false;
-        }
-    }
-
-    private String readSecure(String key) {
-        try {
-            return Settings.Secure.getString(ctx.getContentResolver(), key);
-        } catch (Exception e) {
-            return null;
-        }
-    }
-
     private ActionResult writeSecure(String key, String value, Strings s) {
-        if (!hasWriteSecurePermission()) {
-            return new ActionResult(false, s.toastMissingPerm());
-        }
-        try {
-            ContentResolver cr = ctx.getContentResolver();
-            boolean ok = Settings.Secure.putString(cr, key, value);
-            return new ActionResult(ok, ok ? "" : s.toastWriteFailed(key));
-        } catch (SecurityException se) {
-            return new ActionResult(false, s.toastWriteDenied(se.getMessage()));
-        } catch (Exception e) {
-            return new ActionResult(false, s.toastWriteFailed(e.getMessage()));
-        }
-    }
-
-    public static ComponentName parseComponent(String raw) {
-        if (raw == null) return null;
-        String t = raw.trim();
-        if (t.isEmpty()) return null;
-        return ComponentName.unflattenFromString(t);
-    }
-
-    public static Set<ComponentName> parseComponentSet(String raw) {
-        Set<ComponentName> set = new LinkedHashSet<>();
-        if (raw == null || raw.trim().isEmpty()) return set;
-        for (String token : raw.split(":")) {
-            ComponentName cn = parseComponent(token);
-            if (cn != null) set.add(cn);
-        }
-        return set;
+        SystemSettingsHelper.WriteStatus st = sys.writeSecure(key, value);
+        if (st.ok) return new ActionResult(true, "");
+        if (st.missingPerm) return new ActionResult(false, s.toastMissingPerm());
+        if (st.securityError) return new ActionResult(false, s.toastWriteDenied(st.detail));
+        return new ActionResult(false, s.toastWriteFailed(st.detail));
     }
 
     public static String joinComponents(Set<ComponentName> set) {
-        if (set == null || set.isEmpty()) return null;
-        StringBuilder sb = new StringBuilder();
-        for (ComponentName cn : set) {
-            if (sb.length() > 0) sb.append(':');
-            sb.append(cn.flattenToString());
-        }
-        return sb.toString();
+        return SystemSettingsHelper.joinComponents(set);
     }
 
     public static String valueOrNull(String v) {
-        return v == null ? "<null>" : (v.isEmpty() ? "<empty>" : v);
+        return SystemSettingsHelper.valueOrNull(v);
     }
 }

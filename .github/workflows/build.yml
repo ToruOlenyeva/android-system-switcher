@@ -26,10 +26,10 @@ jobs:
           chmod +x build.sh
           ./build.sh
           BT_DIR="$(find "$ANDROID_HOME/build-tools" -maxdepth 1 -mindepth 1 -type d | sort -rV | head -n 1)"
-          "$BT_DIR/aapt2" dump badging dist/android-credential-switcher-v1.0.0.apk
+          "$BT_DIR/aapt2" dump badging dist/android-system-switcher-v2.0.0.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: android-credential-switcher-apk
+          name: android-system-switcher-apk
           path: dist/*.apk

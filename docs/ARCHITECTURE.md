@@ -1,119 +1,79 @@
 [English](ARCHITECTURE.en.md) | [简体中文](ARCHITECTURE.md)
 
-# Android Credential Switcher 架构设计文档
+# Android System Switcher 架构设计文档 (v2.0.0)
 
-本文档深入阐述 Android Credential Switcher 的核心架构、`Settings.Secure` 三键模型、Android 15–17 限读镜像算法以及 HyperOS 4 通行密钥选择器的底层行为分析。
+本文档阐述系统切换台（原 Android Credential Switcher）v2.0.0 的模块化架构、`Settings.Secure` / `Settings.System` 权限边界、HyperOS 一键清理防误杀联动机制，以及纯 Java 零依赖无线 ADB（TLS 1.3 + Ed25519 SPAKE2）协议实现。
 
-## 1. 核心架构与运行模型
+## 1. 模块化工程目录树
 
-本项目针对 <b>Android 14–17</b>（API 34–37，兼容低版本编译门槛至 `minSdkVersion 29`）打造，重点解决 <b>小米 HyperOS 3/4</b>、<b>ColorOS</b>、<b>OriginOS</b> 等国行定制系统在图形设置中隐藏或缺失「其他服务」开关的问题。应用完全采用标准 Java + 原生 Android Framework 编写，零第三方库、零 Gradle 构建依赖、零 `INTERNET` 网络权限。
-
-### 1.1 模块化工程目录树
+应用延续纯标准 Java + 原生 Android Framework 栈，零 Gradle、零第三方 JAR、零 NDK `.so`，自 v2.0.0 起正式启用新包名 `io.github.toruolenyeva.sysswitcher`：
 
 ```
 android-credential-switcher/
-├── .github/
-│   └── workflows/
-│       └── build.yml                  # GitHub Actions 零 Gradle 自动构建工作流
-├── assets/
-│   ├── logo.svg                       # 矢量品牌图标
-│   └── preview-zh.png                 # 脱敏真机实拍预览图
-├── docs/
-│   ├── ARCHITECTURE.en.md             # 英文架构设计文档
-│   └── ARCHITECTURE.md                # 中文架构设计文档
+├── AndroidManifest.xml                  # v2.0.0 权限契约、Intent Queries 与配对广播接收器
+├── build.ps1 / build.sh                 # 零 Gradle 离线 CLI 构建流水线（aapt2 + javac + d8 + apksigner）
 ├── res/
-│   ├── drawable/                      # 矢量前景/背景与旧版兼容图标
-│   ├── drawable-anydpi-v26/           # Android 8+ 自适应图标定义
-│   ├── values/                        # 默认英文应用名称
-│   └── values-zh/                     # 中文应用名称
-├── src/io/github/toruolenyeva/credswitcher/
-│   ├── CredentialStore.java           # 服务枚举、Settings.Secure 读写、镜像状态与指针清理
-│   ├── MainActivity.java              # 单页主控交互与折叠排查卡片
-│   ├── Strings.java                   # 运行时中英双语字典与首启语言自适应
-│   └── UiKit.java                     # 日夜配色、水波纹触控反馈与状态栏着墨安全封装
-├── AndroidManifest.xml                # 权限契约与 Intent Queries 声明
-├── build.ps1                          # Windows 离线 CLI 构建脚本（自动探测 SDK/JDK）
-├── build.sh                           # macOS / Linux 离线 CLI 构建脚本
-├── CHANGELOG.md                       # 版本变更记录
-├── LICENSE                            # MIT 开源许可协议
-├── README.en.md                       # 英文项目说明文档
-└── README.md                          # 中文项目说明文档
+│   ├── drawable/ & drawable-anydpi-v26/ # 扁平双开关自适应矢量图标（#1677FF）
+│   └── values/ & values-zh/             # 系统应用名（System Switcher / 系统切换台）
+└── src/io/github/toruolenyeva/sysswitcher/
+    ├── MainActivity.java                # 固定顶栏（帮助/设置）、滑块标签、ModulePagerView 宿主
+    ├── Strings.java                     # 运行时中英双语字典（含设置/详细模式/完整 FAQ/更新文案）
+    ├── UiKit.java                       # 日夜色板、ValueAnimator 折叠动画、统一包名格式化与 launchSettingsNewTask
+    ├── core/
+    │   ├── settings/
+    │   │   ├── SystemSettingsHelper.java  # Settings.Secure/System 读写与组件校验
+    │   │   └── AppPrefs.java              # 动效开关、简洁/详细模式与三档语言持久化
+    │   ├── module/ModuleRegistry.java     # 模块启用状态与当前标签页持久化
+    │   ├── update/AppUpdater.java         # 手动触发 GitHub Releases 检查与 DownloadManager 安装
+    │   └── adb/
+    │       ├── AdbKeyPair.java            # RSA-2048 持久化、X.509v3 自签证书、524B 公钥与自定义 KeyManager
+    │       ├── Spake25519.java            # 纯 Java BoringSSL 兼容 Ed25519 SPAKE2 状态机
+    │       ├── AdbPairingClient.java      # TLS 1.3 配对、exportKeyingMaterial 与 AES-128-GCM PeerInfo
+    │       ├── AdbTlsClient.java          # CNXN / STLS 升级与 OPEN / WRTE / CLSE Shell 执行
+    │       ├── AdbMdnsDiscovery.java      # NsdManager 双路 mDNS 配对/连接端口发现
+    │       └── AdbPairingReceiver.java    # 带应用图标的 MessagingStyle + RemoteInput 处理器
+    ├── modules/
+    │   ├── passkey/CredentialStore.java & PasskeyPanel.java     # 通行密钥与自动填充（统一包名 + 就地折叠）
+    │   └── assistant/AssistantStore.java & AssistantPanel.java  # 数字助理、品牌判定与电源键模块
+    └── ui/
+        ├── ModulePagerView.java           # 零依赖水平跟手滑动分页容器（OverScroller + VelocityTracker）
+        ├── HelpActivity.java              # 全屏纯色扁平帮助与常见问题页面
+        ├── SettingsActivity.java          # 精简双卡设置页（密度、无闪烁动效/更新、语言、模块与关于弹窗）
+        └── AdbPanel.java                  # 无线调试定位、配对通知、任意 Shell 命令台与折叠高级项
 ```
 
-```
-+-------------------------------------------------------------------+
-|                   Android / HyperOS 系统框架层                     |
-|  +------------------------+         +--------------------------+  |
-|  |   PackageManager       |         |   Settings.Secure        |  |
-|  |   (Intent 服务发现)     |         |   (三键配置存储与广播)     |  |
-|  +-----------+------------+         +------------+-------------+  |
-+--------------|-----------------------------------|----------------+
-               | queryIntentServices               | WRITE_SECURE_SETTINGS
-               v                                   v
-+-------------------------------------------------------------------+
-|               Android Credential Switcher (无网络离线进程)         |
-|  +-------------------------------------------------------------+  |
-|  | CredentialStore.java : 三键原子协同写 + 限读镜像 + 失效清理     |  |
-|  +-------------------------------------------------------------+  |
-|  | Strings.java / UiKit.java / MainActivity.java : 双语自适应 UI  |  |
-|  +-------------------------------------------------------------+  |
-+----------------------------------+--------------------------------+
-                                   |
-                                   v
-                SharedPreferences ("cred_switcher_state")
-```
+## 2. 通行密钥模块与 Android 15–17 限读镜像
 
-## 2. `Settings.Secure` 三键模型与限读镜像算法
+使用 `SharedPreferences("sys_switcher_state")` 保存镜像与模块开关状态（`initialized`、`mirrored_primary`、`mirrored_creds`、`ui_lang`、`mod_enabled_<id>`、`active_tab`）：
 
-Android Credential Manager（Android 14+）与 Autofill Framework 通过 `Settings.Secure` 中的三个核心键值协调全局密码管理器与通行密钥行为：
+- `credential_service_primary` / `credential_service`：Android 15+ 屏蔽非特权应用直读（返回 `null`），但持有 `WRITE_SECURE_SETTINGS` 仍可实时写入；`CredentialStore.loadSnapshot()` 采用「直读优先 -> 镜像回落 -> 首启 `autofill_service` 反查」三级解析策略。
+- `detectGhostPointers()`：通过 `PackageManager.getServiceInfo()` 检测卸载残留失效组件并提供一键清理。
 
-| 设置键名 | 权限/读取限制 | 数据格式 | 职责边界与联动逻辑 |
-| :--- | :--- | :--- | :--- |
-| `credential_service_primary` | 写入需 `WRITE_SECURE_SETTINGS`；Android 15+ 直读需系统签名权限 | 单个 `ComponentName` 字符串或 `null` | 指定默认首选通行密钥管理器；在面板中选中时自动同步加入多选列表并联动同包名 Autofill |
-| `credential_service` | 同上（受 `LIST_ENABLED_CREDENTIAL_PROVIDERS` 保护） | 冒号 `:` 分隔的多个 `ComponentName` | 控制「其他服务」开启列表；支持多个管理器同时参与站点通行密钥检索 |
-| `autofill_service` | 普通应用保持 `Settings.Secure.getString` 直读 | 单个 `ComponentName` 字符串或 `null` | 控制输入框自动填充（账号密码）服务；支持在底部卡片独立切换或关闭 |
+## 3. 数字助理模块与 HyperOS 防一键清理联动
 
-### 2.1 Android 15–17 列表直读受限兼容策略
+在 HyperOS 4 上，系统 `OneKeyClean` 仅豁免了 `com.miui.voiceassist`；当第三方数字助理与小米默认语音识别服务（`com.xiaomi.mibrain.speech/.asr.AsrService`）混搭时，一键清理强杀小米语音识别进程会触发 `setCurInteractor(null)` 清空第三方助理。
 
-在 Android 15 / 16 / 17 上，非 `signature|privileged` 应用调用 `Settings.Secure.getString()` 读取 `credential_service` 与 `credential_service_primary` 时会静默返回 `null`，但调用 `Settings.Secure.putString()`（持有 `WRITE_SECURE_SETTINGS`）依然拥有完整的系统写入权限。为此 `CredentialStore.loadSnapshot()` 采用三级状态解析算法：
+- `AssistantStore.queryVoiceAssistants()` 读取 `<voice-interaction-service>` 元数据中的 `android:recognitionService` 属性。
+- `selectAssistant()` 切换 `voice_interaction_service` 与 `assistant` 时，自动同步绑定同包名 `voice_recognition_service`（选回超级小爱时自动配对回 `com.xiaomi.mibrain.speech/.asr.AsrService`）。
+- 检测到第三方助理仍混搭 `com.xiaomi.mibrain.speech` 时自动显示告警卡片并提供一键修复。
+- `long_press_power_key` 与 `long_press_power_launch_xiaoai` 属于小米受保护的 `Settings.System` 私有键，无法由 `Settings.System.putString()` 直接写入。`AssistantStore.isXiaomiDevice()` 自动判定机型品牌：仅在小米系设备上显示防一键清理与电源键映射诊断，并执行私有键修复；非小米设备隐藏小米专属条目，仅保留通用 `cmd role add-role-holder android.app.role.ASSISTANT` 助理角色同步。
 
-1. <b>系统直读优先</b>：若当前 ROM 未拦截读取（非 `null`），直接使用实时系统返回值并校验组件有效性。
-2. <b>已初始化镜像回落</b>：若返回 `null` 且本地 `SharedPreferences` 存在 `initialized=true` 标记，读取上次写入的 `mirrored_primary` 与 `mirrored_creds`。
-3. <b>首次运行智能引导</b>：首次安装尚未执行任何写入时，利用仍可直接读取的 `autofill_service` 反查同包名的 `CredentialProviderService` 组件，将界面初始状态无缝对齐用户当前的默认配置。
+## 4. 内置纯 Java 无线 ADB 引擎协议对齐细节
 
-### 2.2 幽灵服务指针清理
+完全对照 BoringSSL `spake25519.cc` 与 AOSP `pairing_auth.cpp` / `aes_128_gcm.cpp` / `pairing_connection.cpp` / `tls_connection.cpp` 实现，无任何 C/C++ 原生库：
 
-当 `Settings.Secure` 中残留已卸载软件或包名变更后的失效组件字符串时，系统底层遍历易出现超时或异常回退。`detectGhostPointers()` 逐一通过 `PackageManager.getServiceInfo(cn, 0)` 探测存活状态，发现失效项即展示告警卡片并提供一键清理。
+| 协议环节 | 精确字节契约（已于真机 Android 17 `adbd` 实测通过） |
+| :--- | :--- |
+| <b>TLS 导出密钥</b> | Android 12+ 公开 API `SSLSockets.exportKeyingMaterial(socket, "adb-label\0", null, 64)`（label 含末尾 `\0` 共 10 字节；API 30 回退 Conscrypt 反射） |
+| <b>SPAKE2 角色名</b> | `"adb pair client\0"` / `"adb pair server\0"`（均含 `\0` 共 16 字节） |
+| <b>SPAKE2 私钥与口令</b> | `private_key = (rnd mod L) << 3`；`password_scalar = SHA-512(code \|\| ekm) mod L` 后按 BoringSSL 规则加 `L/2L/4L` 清除低 3 位；transcript 哈希中写入 <b>64 字节原始 `SHA-512(password)`</b> |
+| <b>AES-128-GCM 密钥与 Nonce</b> | HKDF-SHA256 空 salt、`info = "adb pairing_auth aes-128-gcm key"`（32 字节无 `\0`），12 字节 nonce 前 8 字节为小端 `uint64_t seq` |
+| <b>mTLS 1.3 客户端证书</b> | 自定义 `X509ExtendedKeyManager` 无条件返回本地自签 RSA-2048 证书（绕过 Conscrypt 默认 `KeyManager` 因 `adbd` `CertificateRequest` issuer 过滤丢弃证书导致 `PEER_DID_NOT_RETURN_A_CERTIFICATE`） |
+| <b>AOSP 524B 公钥格式</b> | 64 字小端模数、`n0inv = -n[0]^-1 mod 2^32`、`rr = R^2 mod n`、公钥指数 `e`，Base64 后填入 8192 字节 `PeerInfo`（首字节 `0`） |
 
-## 3. HyperOS 4 选择器行为分析与防重置机制
+## 5. 通知防抢焦、独立窗口跳转与构建流水线
 
-### 3.1 `MiuiCredentialManager` 锁定态回退原因
-
-通过分析 HyperOS 4 系统内置组件 `MiuiCredentialManager`（基于 Compose 与 `miuix.appcompat.app.AlertDialog` 改写）：
-
-- 原生 AOSP Jetpack 凭据选择器会在密码管理器锁定且支持延迟鉴权时展示 `AuthenticationEntryInfo`（即「点击解锁软件」）卡片；
-- `MiuiCredentialManager` 的 `GetMiCredentialScreen` 仅处理包含真实条目的 `PRIMARY_SELECTION` 状态，遇到锁定态或空条目状态直接路由至 `onIllegalUiState()` 并以 `cancelCode = 3` 结束选择器；
-- 浏览器（Edge / Chrome）收到取消错误后触发内部兜底链路，转而拉起 Google Password Manager 提示未找到通行密钥；
-- 仅当开启的服务中有至少 1 个处于已解锁且保存有当前站点密钥时，小米选择器才会呈现单条确认（总条目数等于 1）或 `CheckedItemAdapter` 多选列表（总条目数大于等于 2）。
-
-### 3.2 系统后台重置对策
-
-部分定制系统的安全中心会在 OTA 更新或后台自检阶段调用内部接口覆写默认自动填充与凭据服务。本应用无需开启后台常驻服务耗电，而是通过「一键重刷配置到系统」按钮，在需要时将已确认的首选、多选列表与自动填充三键一次性重新落盘。
-
-## 4. 零 Gradle 构建链路与权限边界契约
-
-### 4.1 离线 CLI 构建流水线
-
-`build.ps1` 与 `build.sh` 直接编排 Android SDK 标准工具链，完全绕过 Gradle Daemon 与远程 Maven 依赖：
-
-1. `aapt2 compile`：编译 `res/` 目录下双语字符串与 `adaptive-icon` 资源；
-2. `aapt2 link`：生成 `R.java` 与未压缩 `resources.arsc` 的基础 APK；
-3. `javac --release 11`：编译 `src/` 与 `R.java` 为 Java 11 字节码；
-4. `d8 --min-api 29`：脱糖并打包为单个 `classes.dex`；
-5. `zip` + `zipalign -p -f 4`：将 `classes.dex` 注入 APK 并按 4 字节对齐；
-6. `apksigner sign` + `verify`：使用本地忽略的 keystore 完成 V2/V3 签名与证书核验。
-
-### 4.2 安全与存储契约
-
-- <b>最小权限集</b>：仅申请 `android.permission.WRITE_SECURE_SETTINGS`（ADB 一次性授予，卸载即失效）与 `android.permission.QUERY_ALL_PACKAGES`（配合 `<queries>` 枚举本机密码管理器），绝不申请联网、存储或通讯录等无关权限。
-- <b>`SharedPreferences` 存储键（`cred_switcher_state`）</b>：仅存储 `initialized`（boolean）、`mirrored_primary`（String）、`mirrored_creds`（String）与 `ui_lang`（`"auto"` / `"zh"` / `"en"`），并在 `AndroidManifest.xml` 中显式设置 `android:allowBackup="false"`。
+- <b>`MessagingStyle` 免长按配对通知（带应用图标去字母圆标）</b>：真机实测 HyperOS 4（Android 17）上：① 任何抢占焦点的 Activity（即使 `windowIsTranslucent=true`）都会暂停 `WirelessDebuggingFragment` 并关闭配对端口；② `BigTextStyle` 会被 HyperOS 隐藏右侧 `⌄` 展开按钮，仅 `MessagingStyle` 保留。因此 `AdbPairingReceiver` 保留 `Notification.MessagingStyle` + `CATEGORY_MESSAGE` + `SEMANTIC_ACTION_REPLY` + `RemoteInput` 且<b>不设置 `contentIntent`</b>，同时为 `Person` 显式传入 `Icon.createWithResource(ctx, R.drawable.ic_launcher)` 替换掉默认的粉色首字母圆标（`A`）。
+- <b>独立任务窗口跳转与无线调试定位</b>：`UiKit.launchSettingsNewTask()` 设置 `FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_CLEAR_TOP`（分屏模式下附加 `FLAG_ACTIVITY_LAUNCH_ADJACENT`），保证系统设置与本应用位于两个独立 Task 中。「打开无线调试」先探测 `android.settings.WIRELESS_DEBUGGING_SETTINGS`，回退至 `ACTION_APPLICATION_DEVELOPMENT_SETTINGS` 并附带 `:settings:fragment_args_key="toggle_adb_wireless"`，在 HyperOS 4 上可自动滚动并高亮「无线调试」。
+- <b>零 Gradle 构建</b>：`aapt2 compile/link` -> `javac --release 11` -> `d8 --min-api 29` -> `zipalign` -> `apksigner`（V2/V3 签名），产物约 `101 KB`。
+- <b>权限边界</b>：`INTERNET` 与 `ACCESS_NETWORK_STATE` 默认仅用于 `127.0.0.1` 回环 `adbd` 与局域网 mDNS，仅在手动点击「检查更新」时请求 GitHub Releases API；`REQUEST_INSTALL_PACKAGES` 仅用于手动下载 APK 后拉起安装；`android:allowBackup="false"`；`AdbPairingReceiver` 与 `SettingsActivity` 均设置 `android:exported="false"`。

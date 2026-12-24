@@ -5,7 +5,7 @@ param(
     [string]$KeystorePass = "android",
     [string]$KeyAlias = "androiddebugkey",
     [string]$KeyPass = "android",
-    [string]$OutName = "android-credential-switcher-v1.0.0.apk"
+    [string]$OutName = "android-system-switcher-v2.0.0.apk"
 )
 
 $ErrorActionPreference = "Stop"

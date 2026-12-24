@@ -2,7 +2,7 @@
 set -euo pipefail
 
 PROJ_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-OUT_NAME="${OUT_NAME:-android-credential-switcher-v1.0.0.apk}"
+OUT_NAME="${OUT_NAME:-android-system-switcher-v2.0.0.apk}"
 
 find_sdk() {
   for dir in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}" "$HOME/Library/Android/sdk" "$HOME/Android/Sdk"; do
